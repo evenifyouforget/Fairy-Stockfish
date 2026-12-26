@@ -81,6 +81,9 @@ struct StateInfo {
     bool       bikjang;
     Bitboard   chased;
     bool       pass;
+    bool       inspirePhase;
+    bool       turnFlipped;
+    Square     leaderSquare;
     Move       move;
     int        repetition;
 
@@ -203,6 +206,14 @@ class Position {
     Bitboard           diagonal_lines() const;
     bool               pass(Color c) const;
     bool               pass_on_stalemate(Color c) const;
+    bool               has_double_move() const;
+    bool               inspire_phase() const;
+    Square             leader_square() const;
+    bool               inspire_allow_pass() const;
+    bool               inspire_allow_capture() const;
+    bool               inspire_allow_same_piece() const;
+    bool               is_leader(PieceType pt) const;
+    bool               is_follower(PieceType pt) const;
     Bitboard           promoted_soldiers(Color c) const;
     bool               makpong() const;
     EnclosingRule      flip_enclosed_pieces() const;
@@ -550,6 +561,40 @@ inline Bitboard Position::triple_step_region(Color c) const {
 inline bool Position::castling_enabled() const {
     assert(var != nullptr);
     return var->castling;
+}
+
+inline bool Position::has_double_move() const {
+    assert(var != nullptr);
+    return var->leaderPieceTypes != NO_PIECE_SET && var->followerPieceTypes != NO_PIECE_SET;
+}
+
+inline bool Position::inspire_phase() const { return st->inspirePhase; }
+
+inline Square Position::leader_square() const { return st->leaderSquare; }
+
+inline bool Position::inspire_allow_pass() const {
+    assert(var != nullptr);
+    return var->inspireAllowPass;
+}
+
+inline bool Position::inspire_allow_capture() const {
+    assert(var != nullptr);
+    return var->inspireAllowCapture;
+}
+
+inline bool Position::inspire_allow_same_piece() const {
+    assert(var != nullptr);
+    return var->inspireAllowSamePiece;
+}
+
+inline bool Position::is_leader(PieceType pt) const {
+    assert(var != nullptr);
+    return (var->leaderPieceTypes & ALL_PIECES) || (var->leaderPieceTypes & pt);
+}
+
+inline bool Position::is_follower(PieceType pt) const {
+    assert(var != nullptr);
+    return (var->followerPieceTypes & ALL_PIECES) || (var->followerPieceTypes & pt);
 }
 
 inline bool Position::castling_dropped_piece() const {

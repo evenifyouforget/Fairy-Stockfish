@@ -406,6 +406,59 @@ ExtMove* generate_all(const Position& pos, ExtMove* moveList) {
     const Square   ksq    = pos.count<KING>(Us) ? pos.square<KING>(Us) : SQ_NONE;
     Bitboard       target;
 
+    if (pos.inspire_phase())
+    {
+        if (!pos.inspire_allow_capture() && Type == CAPTURES)
+            return moveList;
+
+        ExtMove* const start = moveList;
+        target               = (Type == NON_EVASIONS ? ~pos.pieces(Us)
+                              : Type == CAPTURES     ? pos.pieces(~Us)
+                                                     : ~pos.pieces())
+               & pos.board_bb();
+
+        if (pos.is_follower(PAWN))
+            moveList = generate_pawn_moves<Us, Type>(pos, moveList, target);
+        for (PieceSet ps = pos.piece_types() & ~(piece_set(PAWN) | KING); ps;)
+        {
+            PieceType pt = pop_lsb(ps);
+            if (pos.is_follower(pt))
+                moveList = generate_moves<Us, Type>(pos, moveList, pt, target);
+        }
+        if (pos.count<KING>(Us) && pos.is_follower(KING)
+            && (!Checks || pos.blockers_for_king(~Us) & ksq))
+        {
+            Bitboard b = ((pos.attacks_from(Us, KING, ksq) & pos.pieces())
+                          | (pos.moves_from(Us, KING, ksq) & ~pos.pieces()))
+                       & target;
+            while (b)
+                moveList = make_move_and_gating<NORMAL>(pos, moveList, Us, ksq, pop_lsb(b));
+        }
+
+        ExtMove* cur = start;
+        while (cur != moveList)
+        {
+            Move m = cur->move;
+            if ((!pos.inspire_allow_same_piece() && from_sq(m) == pos.leader_square())
+                || (!pos.inspire_allow_capture() && pos.capture(m)))
+                *cur = (--moveList)->move;
+            else
+                ++cur;
+        }
+
+        if (pos.pieces(Us)
+            && ((pos.inspire_allow_pass() && (Type == QUIETS || Type == NON_EVASIONS))
+                || (!pos.inspire_allow_pass()
+                    && (Type == NON_EVASIONS || (Type == QUIETS && !pos.has_capture()))
+                    && moveList == start)))
+        {
+            Square passSq = pos.count<KING>(Us) ? ksq : lsb(pos.pieces(Us));
+            *moveList++   = make<SPECIAL>(passSq, passSq);
+        }
+
+        return moveList;
+    }
+
     // Skip generating non-king moves when in double check
     if (Type != EVASIONS || !more_than_one(pos.checkers() & ~pos.non_sliding_riders()))
     {

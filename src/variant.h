@@ -117,6 +117,12 @@ struct Variant {
     Bitboard      diagonalLines                = 0;
     bool          pass[COLOR_NB]               = {false, false};
     bool          passOnStalemate[COLOR_NB]    = {false, false};
+    PieceSet      leaderPieceTypes             = NO_PIECE_SET;
+    PieceSet      followerPieceTypes           = NO_PIECE_SET;
+    bool          inspireAllowPass             = true;
+    bool          inspireAllowCapture          = true;
+    bool          inspireAllowSamePiece        = true;
+    bool          leaderCheckEndsTurn          = true;
     bool          makpongRule                  = false;
     bool          flyingGeneral                = false;
     Rank          soldierPromotionRank         = RANK_1;

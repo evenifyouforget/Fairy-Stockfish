@@ -539,6 +539,12 @@ Variant* VariantParser<DoCheck>::parse(Variant* v) {
     parse_attribute("passOnStalemate", v->passOnStalemate[BLACK]);
     parse_attribute("passOnStalemateWhite", v->passOnStalemate[WHITE]);
     parse_attribute("passOnStalemateBlack", v->passOnStalemate[BLACK]);
+    parse_attribute("leaderPieceTypes", v->leaderPieceTypes, v->pieceToChar);
+    parse_attribute("followerPieceTypes", v->followerPieceTypes, v->pieceToChar);
+    parse_attribute("inspireAllowPass", v->inspireAllowPass);
+    parse_attribute("inspireAllowCapture", v->inspireAllowCapture);
+    parse_attribute("inspireAllowSamePiece", v->inspireAllowSamePiece);
+    parse_attribute("leaderCheckEndsTurn", v->leaderCheckEndsTurn);
     parse_attribute("makpongRule", v->makpongRule);
     parse_attribute("flyingGeneral", v->flyingGeneral);
     parse_attribute("soldierPromotionRank", v->soldierPromotionRank);
@@ -718,6 +724,9 @@ Variant* VariantParser<DoCheck>::parse(Variant* v) {
     if (v->wallingRule == DUCK
         && (v->petrifyOnCaptureTypes || (v->blastOnCapture && v->petrifyBlastPieces)))
         errors.push_back("Can not use petrification with wallingRule = duck.");
+
+    if ((v->pieceTypes & KING) && v->leaderPieceTypes && !v->leaderCheckEndsTurn)
+        errors.push_back("Can not allow leader check to continue turn with royal kings.");
 
     return v;
 }
