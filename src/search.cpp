@@ -801,7 +801,7 @@ Value search(Position& pos, Stack* ss, Value alpha, Value beta, Depth depth, boo
                     update_quiet_stats(pos, ss, ttMove, stat_bonus(depth), depth);
 
                 // Extra penalty for early quiet moves of the previous ply
-                if ((ss - 1)->moveCount <= 2 && !priorCapture)
+                if ((ss - 1)->moveCount <= 2 && !priorCapture && !pos.inspire_phase())
                     update_continuation_histories(ss - 1, pos.piece_on(prevSq), prevSq,
                                                   -stat_bonus(depth + 1));
             }
@@ -911,7 +911,7 @@ Value search(Position& pos, Stack* ss, Value alpha, Value beta, Depth depth, boo
     }
 
     // Use static evaluation difference to improve quiet move ordering
-    if (is_ok((ss - 1)->currentMove) && !(ss - 1)->inCheck && !priorCapture)
+    if (is_ok((ss - 1)->currentMove) && !(ss - 1)->inCheck && !priorCapture && !pos.inspire_phase())
     {
         int bonus =
           std::clamp(-depth * 4 * int((ss - 1)->staticEval + ss->staticEval), -1000, 1000);
@@ -922,9 +922,14 @@ Value search(Position& pos, Stack* ss, Value alpha, Value beta, Depth depth, boo
     // We define position as improving if static evaluation of position is better
     // Than the previous static evaluation at our turn
     // In case of us being in check at our previous move we look at move prior to it
-    improving = (ss - 2)->staticEval == VALUE_NONE
-                ? ss->staticEval > (ss - 4)->staticEval || (ss - 4)->staticEval == VALUE_NONE
-                : ss->staticEval > (ss - 2)->staticEval;
+    improving = pos.has_double_move()
+                ? false
+                : ((ss - 2)->staticEval == VALUE_NONE
+                     ? ss->staticEval > (ss - 4)->staticEval || (ss - 4)->staticEval == VALUE_NONE
+                     : ss->staticEval > (ss - 2)->staticEval);
+
+    if (pos.inspire_phase())
+        goto moves_loop;
 
     // Skip early pruning in case of mandatory capture
     if (pos.must_capture() && pos.has_capture())
@@ -1034,13 +1039,19 @@ Value search(Position& pos, Stack* ss, Value alpha, Value beta, Depth depth, boo
 
                 pos.do_move(move, st);
 
+                bool sameSide = (pos.side_to_move() == us);
+
                 // Perform a preliminary qsearch to verify that the move holds
-                value = -qsearch<NonPV>(pos, ss + 1, -probCutBeta, -probCutBeta + 1);
+                value = sameSide
+                        ? qsearch<NonPV>(pos, ss + 1, probCutBeta - 1, probCutBeta)
+                        : -qsearch<NonPV>(pos, ss + 1, -probCutBeta, -probCutBeta + 1);
 
                 // If the qsearch held, perform the regular search
                 if (value >= probCutBeta)
-                    value = -search<NonPV>(pos, ss + 1, -probCutBeta, -probCutBeta + 1, depth - 4,
-                                           !cutNode);
+                    value = sameSide ? search<NonPV>(pos, ss + 1, probCutBeta - 1, probCutBeta,
+                                                     depth - 4, cutNode)
+                                     : -search<NonPV>(pos, ss + 1, -probCutBeta, -probCutBeta + 1,
+                                                      depth - 4, !cutNode);
 
                 pos.undo_move(move);
 
@@ -1134,7 +1145,7 @@ moves_loop:  // When in check, search starts from here
         newDepth = depth - 1;
 
         // Step 13. Pruning at shallow depth (~200 Elo)
-        if (!rootNode
+        if (!rootNode && !pos.inspire_phase()
             && (pos.non_pawn_material(us) || pos.count<ALL_PIECES>(us) == pos.count<PAWN>(us))
             && bestValue > VALUE_TB_LOSS_IN_MAX_PLY)
         {
@@ -1330,7 +1341,9 @@ moves_loop:  // When in check, search starts from here
             Depth d = std::clamp(newDepth - r, 1,
                                  newDepth + (r < -1 && moveCount <= 5 && !doubleExtension));
 
-            value = -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha, d, true);
+            bool sameSide = (pos.side_to_move() == us);
+            value         = sameSide ? search<NonPV>(pos, ss + 1, alpha, alpha + 1, d, cutNode)
+                                     : -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha, d, true);
 
             // If the son is reduced and fails high it will be re-searched at full depth
             doFullDepthSearch = value > alpha && d < newDepth;
@@ -1345,7 +1358,10 @@ moves_loop:  // When in check, search starts from here
         // Step 17. Full depth search when LMR is skipped or fails high
         if (doFullDepthSearch)
         {
-            value = -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha, newDepth, !cutNode);
+            bool sameSide = (pos.side_to_move() == us);
+            value         = sameSide
+                            ? search<NonPV>(pos, ss + 1, alpha, alpha + 1, newDepth, cutNode)
+                            : -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha, newDepth, !cutNode);
 
             // If the move passed LMR update its stats
             if (didLMR && !captureOrPromotion)
@@ -1364,8 +1380,11 @@ moves_loop:  // When in check, search starts from here
             (ss + 1)->pv    = pv;
             (ss + 1)->pv[0] = MOVE_NONE;
 
-            value =
-              -search<PV>(pos, ss + 1, -beta, -alpha, std::min(maxNextDepth, newDepth), false);
+            bool sameSide = (pos.side_to_move() == us);
+            value         = sameSide ? search<PV>(pos, ss + 1, alpha, beta,
+                                                  std::min(maxNextDepth, newDepth), false)
+                                     : -search<PV>(pos, ss + 1, -beta, -alpha,
+                                                   std::min(maxNextDepth, newDepth), false);
         }
 
         // Step 18. Undo move
@@ -1467,7 +1486,7 @@ moves_loop:  // When in check, search starts from here
                          capturesSearched, captureCount, depth);
 
     // Bonus for prior countermove that caused the fail low
-    else if ((depth >= 3 || PvNode) && !priorCapture)
+    else if ((depth >= 3 || PvNode) && !priorCapture && !pos.inspire_phase())
         update_continuation_histories(ss - 1, pos.piece_on(prevSq), prevSq, stat_bonus(depth));
 
     if (PvNode)
@@ -1588,18 +1607,21 @@ Value qsearch(Position& pos, Stack* ss, Value alpha, Value beta, Depth depth) {
               (ss - 1)->currentMove != MOVE_NULL ? evaluate(pos) : -(ss - 1)->staticEval;
 
         // Stand pat. Return immediately if static value is at least beta
-        if (bestValue >= beta)
+        if (!pos.inspire_phase() || pos.inspire_allow_pass())
         {
-            // Save gathered info in transposition table
-            if (!ss->ttHit)
-                tte->save(posKey, value_to_tt(bestValue, ss->ply), false, BOUND_LOWER, DEPTH_NONE,
-                          MOVE_NONE, ss->staticEval);
+            if (bestValue >= beta)
+            {
+                // Save gathered info in transposition table
+                if (!ss->ttHit)
+                    tte->save(posKey, value_to_tt(bestValue, ss->ply), false, BOUND_LOWER,
+                              DEPTH_NONE, MOVE_NONE, ss->staticEval);
 
-            return bestValue;
+                return bestValue;
+            }
+
+            if (PvNode && bestValue > alpha)
+                alpha = bestValue;
         }
-
-        if (PvNode && bestValue > alpha)
-            alpha = bestValue;
 
         futilityBase = bestValue + 155;
     }
@@ -1629,7 +1651,7 @@ Value qsearch(Position& pos, Stack* ss, Value alpha, Value beta, Depth depth) {
         moveCount++;
 
         // Futility pruning and moveCount pruning
-        if (bestValue > VALUE_TB_LOSS_IN_MAX_PLY && !givesCheck
+        if (!pos.inspire_phase() && bestValue > VALUE_TB_LOSS_IN_MAX_PLY && !givesCheck
             && !(pos.extinction_value() == -VALUE_MATE && pos.piece_on(to_sq(move))
                  && (pos.extinction_piece_types() & type_of(pos.piece_on(to_sq(move)))))
             && futilityBase > -VALUE_KNOWN_WIN && type_of(move) != PROMOTION)
@@ -1681,8 +1703,11 @@ Value qsearch(Position& pos, Stack* ss, Value alpha, Value beta, Depth depth) {
             continue;
 
         // Make and search the move
+        Color us = pos.side_to_move();
         pos.do_move(move, st, givesCheck);
-        value = -qsearch<nodeType>(pos, ss + 1, -beta, -alpha, depth - 1);
+        bool sameSide = (pos.side_to_move() == us);
+        value         = sameSide ? qsearch<nodeType>(pos, ss + 1, alpha, beta, depth - 1)
+                                 : -qsearch<nodeType>(pos, ss + 1, -beta, -alpha, depth - 1);
         pos.undo_move(move);
 
         assert(value > -VALUE_INFINITE && value < VALUE_INFINITE);

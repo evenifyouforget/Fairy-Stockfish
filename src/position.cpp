@@ -46,6 +46,8 @@ Key inHand[PIECE_NB][SQUARE_NB];
 Key checks[COLOR_NB][CHECKS_NB];
 Key wall[SQUARE_NB];
 Key endgame[EG_EVAL_NB];
+Key inspirePhase;
+Key leaderSquare[SQUARE_NB];
 
 // Key for the number of pieces of a kind in hand. Negative counts only
 // occur for virtual drops in two-board variants and use the top entries.
@@ -110,7 +112,10 @@ std::ostream& operator<<(std::ostream& os, const Position& pos) {
     os << "\n";
     os << "\nFen: " << pos.fen() << "\nSfen: " << pos.fen(true) << "\nKey: " << std::hex
        << std::uppercase << std::setfill('0') << std::setw(16) << pos.key() << std::setfill(' ')
-       << std::dec << "\nCheckers: ";
+       << std::dec;
+    if (pos.inspire_phase())
+        os << "\nInspirePhase: yes";
+    os << "\nCheckers: ";
 
     for (Bitboard b = pos.checkers(); b;)
         os << UCI::square(pos, pop_lsb(b)) << " ";
@@ -194,6 +199,10 @@ void Position::init() {
 
     for (int i = NO_EG_EVAL; i < EG_EVAL_NB; ++i)
         Zobrist::endgame[i] = rng.rand<Key>();
+
+    Zobrist::inspirePhase = rng.rand<Key>();
+    for (Square s = SQ_A1; s <= SQ_MAX; ++s)
+        Zobrist::leaderSquare[s] = rng.rand<Key>();
 
     // Prepare the cuckoo tables
     std::memset(cuckoo, 0, sizeof(cuckoo));
@@ -357,7 +366,18 @@ Position& Position::set(
 
     // 2. Active color
     ss >> token;
-    sideToMove = (token != (sfen ? 'w' : 'b') ? WHITE : BLACK);  // Invert colors for SFEN
+    if (!sfen && has_double_move() && (token == 'W' || token == 'B'))
+    {
+        sideToMove       = (token == 'W' ? WHITE : BLACK);
+        st->inspirePhase = true;
+    }
+    else
+    {
+        sideToMove       = (token != (sfen ? 'w' : 'b') ? WHITE : BLACK);  // Invert colors for SFEN
+        st->inspirePhase = false;
+    }
+    st->turnFlipped  = true;
+    st->leaderSquare = SQ_NONE;
     ss >> token;
 
     // 3-4. Skip parsing castling and en passant flags if not present
@@ -707,6 +727,13 @@ void Position::set_state(StateInfo* si) const {
     if (check_counting())
         for (Color c : {WHITE, BLACK})
             si->key ^= Zobrist::checks[c][si->checksRemaining[c]];
+
+    if (si->inspirePhase)
+    {
+        si->key ^= Zobrist::inspirePhase;
+        if (!var->inspireAllowSamePiece && si->leaderSquare != SQ_NONE)
+            si->key ^= Zobrist::leaderSquare[si->leaderSquare];
+    }
 }
 
 
@@ -1493,6 +1520,9 @@ bool Position::pseudo_legal(const Move m) const {
     if (!(board_bb() & to))
         return false;
 
+    if (inspire_phase())
+        return MoveList<NON_EVASIONS>(*this).contains(m);
+
     // Use a fast check for piece drops
     if (type_of(m) == DROP)
         return piece_drops() && pc != NO_PIECE && color_of(pc) == us
@@ -1616,6 +1646,9 @@ bool Position::gives_check(Move m) const {
 
     assert(is_ok(m));
     assert(color_of(moved_piece(m)) == sideToMove);
+
+    if (is_pass(m))
+        return false;
 
     Square from = from_sq(m);
     Square to   = to_sq(m);
@@ -1799,7 +1832,7 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
     if (to == from)
     {
         assert((type_of(m) == PROMOTION && sittuyin_promotion())
-               || (is_pass(m) && (pass(us) || var->wallOrMove)));
+               || (is_pass(m) && (pass(us) || var->wallOrMove || st->previous->inspirePhase)));
         captured = NO_PIECE;
     }
     st->capturedpromoted        = is_promoted(to);
@@ -2344,13 +2377,56 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
         k ^= Zobrist::wall[gating_square(m)];
     }
 
+    bool   prevInspire  = st->previous->inspirePhase;
+    Square prevLeaderSq = st->previous->leaderSquare;
+    bool   enterInspire = false;
+    if (!prevInspire && has_double_move() && type_of(m) != DROP && !is_pass(m)
+        && is_leader(type_of(pc))
+        && !(givesCheck && (var->leaderCheckEndsTurn || (var->pieceTypes & KING))))
+    {
+        Bitboard followers = (var->followerPieceTypes & ALL_PIECES) ? pieces(us) : Bitboard(0);
+        if (!followers)
+            for (PieceSet ps = var->followerPieceTypes; ps;)
+                followers |= pieces(us, pop_lsb(ps));
+        if (!var->inspireAllowSamePiece && is_ok(to))
+            followers &= ~square_bb(to);
+        enterInspire = bool(followers);
+    }
+
+    st->inspirePhase = enterInspire;
+    st->leaderSquare = enterInspire ? to : SQ_NONE;
+    st->turnFlipped  = !enterInspire;
+
+    if (prevInspire)
+    {
+        k ^= Zobrist::inspirePhase;
+        if (!var->inspireAllowSamePiece && prevLeaderSq != SQ_NONE)
+            k ^= Zobrist::leaderSquare[prevLeaderSq];
+    }
+    if (enterInspire)
+    {
+        k ^= Zobrist::inspirePhase;
+        if (!var->inspireAllowSamePiece && is_ok(to))
+            k ^= Zobrist::leaderSquare[to];
+        // Clear epSquares during inspire phase so own pawns cannot en-passant capture own pawns.
+        while (st->epSquares)
+            k ^= Zobrist::enpassant[file_of(pop_lsb(st->epSquares))];
+    }
+    if (!st->turnFlipped)
+        k ^= Zobrist::side;
+
     // Update the key with the final value
     st->key = k;
-    // Calculate checkers bitboard (if move gives check)
-    st->checkersBB = givesCheck ? attackers_to(square<KING>(them), us) & pieces(us) : Bitboard(0);
-    assert(givesCheck == bool(st->checkersBB));
+    if (st->turnFlipped)
+    {
+        // Calculate checkers bitboard (if move gives check)
+        st->checkersBB = givesCheck ? attackers_to(square<KING>(them), us) & pieces(us) : Bitboard(0);
+        assert(givesCheck == bool(st->checkersBB));
 
-    sideToMove = ~sideToMove;
+        sideToMove = ~sideToMove;
+    }
+    else
+        st->checkersBB = Bitboard(0);
 
     if (counting_rule())
     {
@@ -2380,7 +2456,23 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
     // if the position was not repeated.
     st->repetition = 0;
     int end = captures_to_hand() ? st->pliesFromNull : std::min(st->rule50, st->pliesFromNull);
-    if (end >= 4)
+    if (has_double_move())
+    {
+        if (end >= 1)
+        {
+            StateInfo* stp = st;
+            for (int i = 1; i <= end; ++i)
+            {
+                stp = stp->previous;
+                if (stp->key == st->key)
+                {
+                    st->repetition = stp->repetition ? -i : i;
+                    break;
+                }
+            }
+        }
+    }
+    else if (end >= 4)
     {
         StateInfo* stp = st->previous->previous;
         for (int i = 4; i <= end; i += 2)
@@ -2405,7 +2497,8 @@ void Position::undo_move(Move m) {
 
     assert(is_ok(m));
 
-    sideToMove = ~sideToMove;
+    if (st->turnFlipped)
+        sideToMove = ~sideToMove;
 
     Color  us   = sideToMove;
     Square from = from_sq(m);
@@ -2414,7 +2507,7 @@ void Position::undo_move(Move m) {
 
     assert(type_of(m) == DROP || empty(from) || type_of(m) == CASTLING || is_gating(m)
            || (type_of(m) == PROMOTION && sittuyin_promotion())
-           || (is_pass(m) && (pass(us) || var->wallOrMove)));
+           || (is_pass(m) && (pass(us) || var->wallOrMove || st->previous->inspirePhase)));
     assert(type_of(st->capturedPiece) != KING);
 
     // Reset wall squares
@@ -2585,12 +2678,17 @@ void Position::do_castling(Color us, Square from, Square& to, Square& rfrom, Squ
 void Position::do_null_move(StateInfo& newSt) {
 
     assert(!checkers());
+    assert(!inspire_phase());
     assert(&newSt != st);
 
     std::memcpy(&newSt, st, offsetof(StateInfo, accumulator));
 
     newSt.previous = st;
     st             = &newSt;
+
+    st->inspirePhase = false;
+    st->turnFlipped  = true;
+    st->leaderSquare = SQ_NONE;
 
     st->dirtyPiece.dirty_num        = 0;
     st->dirtyPiece.piece[0]         = NO_PIECE;  // Avoid checks in UpdateAccumulator()
@@ -2942,7 +3040,30 @@ bool Position::is_optional_game_end(Value& result, int ply, int countStarted) co
     {
         int end = captures_to_hand() ? st->pliesFromNull : std::min(st->rule50, st->pliesFromNull);
 
-        if (end >= 4)
+        if (has_double_move() && !var->perpetualCheckIllegal && !var->moveRepetitionIllegal
+            && !var->chasingRule)
+        {
+            if (end >= 1)
+            {
+                StateInfo* stp = st;
+                int        cnt = 0;
+                for (int i = 1; i <= end; ++i)
+                {
+                    stp = stp->previous;
+                    if (stp->key == st->key && ++cnt + 1 >= (ply > i ? 2 : n_fold_rule()))
+                    {
+                        result = convert_mate_value(
+                          var->nFoldValueAbsolute && sideToMove == BLACK ? -var->nFoldValue
+                                                                           : var->nFoldValue,
+                          ply);
+                        if (result == VALUE_DRAW && var->materialCounting)
+                            result = convert_mate_value(material_counting_result(), ply);
+                        return true;
+                    }
+                }
+            }
+        }
+        else if (end >= 4)
         {
             StateInfo* stp     = st->previous->previous;
             int        cnt     = 0;
@@ -3462,6 +3583,9 @@ bool Position::has_repeated() const {
 /// or an earlier position has a move that directly reaches the current position.
 
 bool Position::has_game_cycle(int ply) const {
+
+    if (has_double_move())
+        return false;
 
     int j;
 
