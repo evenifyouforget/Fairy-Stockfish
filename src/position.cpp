@@ -48,6 +48,9 @@ Key wall[SQUARE_NB];
 Key endgame[EG_EVAL_NB];
 Key inspirePhase;
 Key leaderSquare[SQUARE_NB];
+constexpr int MAX_INSPIRE_COOLDOWN = 16;
+Key revengeReady;
+Key inspireCooldownKey[COLOR_NB][MAX_INSPIRE_COOLDOWN];
 
 // Key for the number of pieces of a kind in hand. Negative counts only
 // occur for virtual drops in two-board variants and use the top entries.
@@ -115,6 +118,11 @@ std::ostream& operator<<(std::ostream& os, const Position& pos) {
        << std::dec;
     if (pos.inspire_phase())
         os << "\nInspirePhase: yes";
+    if (pos.inspire_cooldown() > 0)
+        os << "\nCooldown: W=" << int(pos.state()->inspireCooldownRemaining[WHITE])
+           << " B=" << int(pos.state()->inspireCooldownRemaining[BLACK]);
+    if (pos.inspire_after_capture_taken() && pos.state()->opponentCaptured)
+        os << "\nRevengeReady: yes";
     os << "\nCheckers: ";
 
     for (Bitboard b = pos.checkers(); b;)
@@ -203,6 +211,10 @@ void Position::init() {
     Zobrist::inspirePhase = rng.rand<Key>();
     for (Square s = SQ_A1; s <= SQ_MAX; ++s)
         Zobrist::leaderSquare[s] = rng.rand<Key>();
+    Zobrist::revengeReady = rng.rand<Key>();
+    for (Color c : {WHITE, BLACK})
+        for (int i = 0; i < Zobrist::MAX_INSPIRE_COOLDOWN; ++i)
+            Zobrist::inspireCooldownKey[c][i] = rng.rand<Key>();
 
     // Prepare the cuckoo tables
     std::memset(cuckoo, 0, sizeof(cuckoo));
@@ -376,8 +388,11 @@ Position& Position::set(
         sideToMove       = (token != (sfen ? 'w' : 'b') ? WHITE : BLACK);  // Invert colors for SFEN
         st->inspirePhase = false;
     }
-    st->turnFlipped  = true;
-    st->leaderSquare = SQ_NONE;
+    st->turnFlipped                     = true;
+    st->leaderSquare                    = SQ_NONE;
+    st->opponentCaptured                = false;
+    st->inspireCooldownRemaining[WHITE] = 0;
+    st->inspireCooldownRemaining[BLACK] = 0;
     ss >> token;
 
     // 3-4. Skip parsing castling and en passant flags if not present
@@ -731,8 +746,17 @@ void Position::set_state(StateInfo* si) const {
     if (si->inspirePhase)
     {
         si->key ^= Zobrist::inspirePhase;
-        if (!var->inspireAllowSamePiece && si->leaderSquare != SQ_NONE)
+        if (needs_leader_square_key() && si->leaderSquare != SQ_NONE)
             si->key ^= Zobrist::leaderSquare[si->leaderSquare];
+    }
+
+    if (var->inspireAfterCaptureTaken && si->opponentCaptured)
+        si->key ^= Zobrist::revengeReady;
+
+    if (var->inspireCooldown > 0)
+    {
+        si->key ^= Zobrist::inspireCooldownKey[WHITE][si->inspireCooldownRemaining[WHITE]];
+        si->key ^= Zobrist::inspireCooldownKey[BLACK][si->inspireCooldownRemaining[BLACK]];
     }
 }
 
@@ -2377,21 +2401,83 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
         k ^= Zobrist::wall[gating_square(m)];
     }
 
-    bool   prevInspire  = st->previous->inspirePhase;
-    Square prevLeaderSq = st->previous->leaderSquare;
-    bool   enterInspire = false;
+    bool    prevInspire  = st->previous->inspirePhase;
+    Square  prevLeaderSq = st->previous->leaderSquare;
+    bool    prevOppCap   = st->previous->opponentCaptured;
+    uint8_t prevCdW      = st->previous->inspireCooldownRemaining[WHITE];
+    uint8_t prevCdB      = st->previous->inspireCooldownRemaining[BLACK];
+
+    st->inspireCooldownRemaining[WHITE] = prevCdW;
+    st->inspireCooldownRemaining[BLACK] = prevCdB;
+
+    bool enterInspire = false;
     if (!prevInspire && has_double_move() && type_of(m) != DROP && !is_pass(m)
         && is_leader(type_of(pc))
-        && !(givesCheck && (var->leaderCheckEndsTurn || (var->pieceTypes & KING))))
+        && !(givesCheck && (var->leaderCheckEndsTurn || (var->pieceTypes & KING)))
+        && st->inspireCooldownRemaining[us] == 0
+        && (!var->inspireOnCapture || captured != NO_PIECE)
+        && (!var->inspireRegion[us] || (var->inspireRegion[us] & to))
+        && (!var->inspireAfterCaptureTaken || prevOppCap))
     {
         Bitboard followers = (var->followerPieceTypes & ALL_PIECES) ? pieces(us) : Bitboard(0);
         if (!followers)
             for (PieceSet ps = var->followerPieceTypes; ps;)
                 followers |= pieces(us, pop_lsb(ps));
-        if (!var->inspireAllowSamePiece && is_ok(to))
+        if (var->inspireOnlySamePiece)
+            followers &= (is_ok(to) ? square_bb(to) : Bitboard(0));
+        else if (!var->inspireAllowSamePiece && is_ok(to))
             followers &= ~square_bb(to);
-        enterInspire = bool(followers);
+
+        if (var->inspireMaxDistance > 0 && is_ok(to))
+        {
+            Bitboard filtered = 0;
+            while (followers)
+            {
+                Square s = pop_lsb(followers);
+                if (distance(s, to) <= var->inspireMaxDistance)
+                    filtered |= s;
+            }
+            followers = filtered;
+        }
+
+        bool hasDropFollower = false;
+        if (!followers && var->inspireAllowDrop && piece_drops() && !var->inspireOnlySamePiece
+            && (can_drop(us, ALL_PIECES) || two_boards()))
+        {
+            for (PieceSet ps = piece_types(); ps && !hasDropFollower;)
+            {
+                PieceType pt = pop_lsb(ps);
+                if (!is_follower(pt) || !can_drop(us, pt))
+                    continue;
+                Bitboard dropCands = drop_region(us, pt) & ~pieces() & board_bb();
+                if (var->inspireMaxDistance > 0 && is_ok(to))
+                {
+                    while (dropCands)
+                        if (distance(pop_lsb(dropCands), to) <= var->inspireMaxDistance)
+                        {
+                            hasDropFollower = true;
+                            break;
+                        }
+                }
+                else if (dropCands)
+                    hasDropFollower = true;
+            }
+        }
+
+        enterInspire = bool(followers) || hasDropFollower;
     }
+
+    if (prevInspire && !is_pass(m) && var->inspireCooldown > 0)
+        st->inspireCooldownRemaining[us] = uint8_t(var->inspireCooldown);
+    else if (!prevInspire && !enterInspire && var->inspireCooldown > 0
+             && st->inspireCooldownRemaining[us] > 0)
+        --st->inspireCooldownRemaining[us];
+
+    if (!enterInspire)
+        st->opponentCaptured =
+          (captured != NO_PIECE) || (prevInspire && st->previous->capturedPiece != NO_PIECE);
+    else
+        st->opponentCaptured = false;
 
     st->inspirePhase = enterInspire;
     st->leaderSquare = enterInspire ? to : SQ_NONE;
@@ -2400,17 +2486,28 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
     if (prevInspire)
     {
         k ^= Zobrist::inspirePhase;
-        if (!var->inspireAllowSamePiece && prevLeaderSq != SQ_NONE)
+        if (needs_leader_square_key() && prevLeaderSq != SQ_NONE)
             k ^= Zobrist::leaderSquare[prevLeaderSq];
     }
     if (enterInspire)
     {
         k ^= Zobrist::inspirePhase;
-        if (!var->inspireAllowSamePiece && is_ok(to))
+        if (needs_leader_square_key() && is_ok(to))
             k ^= Zobrist::leaderSquare[to];
         // Clear epSquares during inspire phase so own pawns cannot en-passant capture own pawns.
         while (st->epSquares)
             k ^= Zobrist::enpassant[file_of(pop_lsb(st->epSquares))];
+    }
+    if (var->inspireAfterCaptureTaken && prevOppCap != st->opponentCaptured)
+        k ^= Zobrist::revengeReady;
+    if (var->inspireCooldown > 0)
+    {
+        if (prevCdW != st->inspireCooldownRemaining[WHITE])
+            k ^= Zobrist::inspireCooldownKey[WHITE][prevCdW]
+               ^ Zobrist::inspireCooldownKey[WHITE][st->inspireCooldownRemaining[WHITE]];
+        if (prevCdB != st->inspireCooldownRemaining[BLACK])
+            k ^= Zobrist::inspireCooldownKey[BLACK][prevCdB]
+               ^ Zobrist::inspireCooldownKey[BLACK][st->inspireCooldownRemaining[BLACK]];
     }
     if (!st->turnFlipped)
         k ^= Zobrist::side;
@@ -2686,9 +2783,12 @@ void Position::do_null_move(StateInfo& newSt) {
     newSt.previous = st;
     st             = &newSt;
 
-    st->inspirePhase = false;
-    st->turnFlipped  = true;
-    st->leaderSquare = SQ_NONE;
+    st->inspirePhase                    = false;
+    st->turnFlipped                     = true;
+    st->leaderSquare                    = SQ_NONE;
+    st->opponentCaptured                = false;
+    st->inspireCooldownRemaining[WHITE] = st->previous->inspireCooldownRemaining[WHITE];
+    st->inspireCooldownRemaining[BLACK] = st->previous->inspireCooldownRemaining[BLACK];
 
     st->dirtyPiece.dirty_num        = 0;
     st->dirtyPiece.piece[0]         = NO_PIECE;  // Avoid checks in UpdateAccumulator()
@@ -2697,6 +2797,9 @@ void Position::do_null_move(StateInfo& newSt) {
 
     while (st->epSquares)
         st->key ^= Zobrist::enpassant[file_of(pop_lsb(st->epSquares))];
+
+    if (var->inspireAfterCaptureTaken && st->previous->opponentCaptured)
+        st->key ^= Zobrist::revengeReady;
 
     st->key ^= Zobrist::side;
     prefetch(TT.first_entry(key()));

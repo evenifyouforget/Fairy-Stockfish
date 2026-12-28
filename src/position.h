@@ -84,6 +84,8 @@ struct StateInfo {
     bool       inspirePhase;
     bool       turnFlipped;
     Square     leaderSquare;
+    bool       opponentCaptured;
+    uint8_t    inspireCooldownRemaining[COLOR_NB];
     Move       move;
     int        repetition;
 
@@ -214,6 +216,14 @@ class Position {
     bool               inspire_allow_same_piece() const;
     bool               is_leader(PieceType pt) const;
     bool               is_follower(PieceType pt) const;
+    bool               inspire_on_capture() const;
+    bool               inspire_only_same_piece() const;
+    int                inspire_max_distance() const;
+    Bitboard           inspire_region(Color c) const;
+    bool               inspire_allow_drop() const;
+    bool               inspire_after_capture_taken() const;
+    int                inspire_cooldown() const;
+    bool               needs_leader_square_key() const;
     Bitboard           promoted_soldiers(Color c) const;
     bool               makpong() const;
     EnclosingRule      flip_enclosed_pieces() const;
@@ -595,6 +605,46 @@ inline bool Position::is_leader(PieceType pt) const {
 inline bool Position::is_follower(PieceType pt) const {
     assert(var != nullptr);
     return (var->followerPieceTypes & ALL_PIECES) || (var->followerPieceTypes & pt);
+}
+
+inline bool Position::inspire_on_capture() const {
+    assert(var != nullptr);
+    return var->inspireOnCapture;
+}
+
+inline bool Position::inspire_only_same_piece() const {
+    assert(var != nullptr);
+    return var->inspireOnlySamePiece;
+}
+
+inline int Position::inspire_max_distance() const {
+    assert(var != nullptr);
+    return var->inspireMaxDistance;
+}
+
+inline Bitboard Position::inspire_region(Color c) const {
+    assert(var != nullptr);
+    return var->inspireRegion[c];
+}
+
+inline bool Position::inspire_allow_drop() const {
+    assert(var != nullptr);
+    return var->inspireAllowDrop;
+}
+
+inline bool Position::inspire_after_capture_taken() const {
+    assert(var != nullptr);
+    return var->inspireAfterCaptureTaken;
+}
+
+inline int Position::inspire_cooldown() const {
+    assert(var != nullptr);
+    return var->inspireCooldown;
+}
+
+inline bool Position::needs_leader_square_key() const {
+    assert(var != nullptr);
+    return !var->inspireAllowSamePiece || var->inspireOnlySamePiece || var->inspireMaxDistance > 0;
 }
 
 inline bool Position::castling_dropped_piece() const {

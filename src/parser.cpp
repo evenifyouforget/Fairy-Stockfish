@@ -545,6 +545,16 @@ Variant* VariantParser<DoCheck>::parse(Variant* v) {
     parse_attribute("inspireAllowCapture", v->inspireAllowCapture);
     parse_attribute("inspireAllowSamePiece", v->inspireAllowSamePiece);
     parse_attribute("leaderCheckEndsTurn", v->leaderCheckEndsTurn);
+    parse_attribute("inspireOnCapture", v->inspireOnCapture);
+    parse_attribute("inspireOnlySamePiece", v->inspireOnlySamePiece);
+    parse_attribute("inspireMaxDistance", v->inspireMaxDistance);
+    parse_attribute("inspireRegion", v->inspireRegion[WHITE]);
+    parse_attribute("inspireRegion", v->inspireRegion[BLACK]);
+    parse_attribute("inspireRegionWhite", v->inspireRegion[WHITE]);
+    parse_attribute("inspireRegionBlack", v->inspireRegion[BLACK]);
+    parse_attribute("inspireAllowDrop", v->inspireAllowDrop);
+    parse_attribute("inspireAfterCaptureTaken", v->inspireAfterCaptureTaken);
+    parse_attribute("inspireCooldown", v->inspireCooldown);
     parse_attribute("makpongRule", v->makpongRule);
     parse_attribute("flyingGeneral", v->flyingGeneral);
     parse_attribute("soldierPromotionRank", v->soldierPromotionRank);
@@ -727,6 +737,10 @@ Variant* VariantParser<DoCheck>::parse(Variant* v) {
 
     if ((v->pieceTypes & KING) && v->leaderPieceTypes && !v->leaderCheckEndsTurn)
         errors.push_back("Can not allow leader check to continue turn with royal kings.");
+    if (v->inspireOnlySamePiece && !v->inspireAllowSamePiece)
+        errors.push_back("inspireOnlySamePiece and inspireAllowSamePiece=false are incompatible.");
+    if (v->inspireCooldown < 0 || v->inspireCooldown > 15)
+        errors.push_back("inspireCooldown must be between 0 and 15.");
 
     return v;
 }
