@@ -435,12 +435,31 @@ ExtMove* generate_all(const Position& pos, ExtMove* moveList) {
                 moveList = make_move_and_gating<NORMAL>(pos, moveList, Us, ksq, pop_lsb(b));
         }
 
+        if (pos.inspire_allow_drop() && pos.piece_drops() && Type != CAPTURES
+            && !pos.inspire_only_same_piece() && (pos.can_drop(Us, ALL_PIECES) || pos.two_boards()))
+            for (PieceSet ps = pos.piece_types(); ps;)
+            {
+                PieceType pt = pop_lsb(ps);
+                if (pos.is_follower(pt))
+                    moveList =
+                      generate_drops<Us, Type>(pos, moveList, pt, target & ~pos.pieces(~Us));
+            }
+
         ExtMove* cur = start;
         while (cur != moveList)
         {
-            Move m = cur->move;
-            if ((!pos.inspire_allow_same_piece() && from_sq(m) == pos.leader_square())
-                || (!pos.inspire_allow_capture() && pos.capture(m)))
+            Move m    = cur->move;
+            bool drop = type_of(m) == DROP;
+            bool reject =
+              (!drop
+               && ((pos.inspire_only_same_piece() && from_sq(m) != pos.leader_square())
+                   || (!pos.inspire_allow_same_piece() && from_sq(m) == pos.leader_square())
+                   || (pos.inspire_max_distance() > 0 && is_ok(pos.leader_square())
+                       && distance(from_sq(m), pos.leader_square()) > pos.inspire_max_distance())
+                   || (!pos.inspire_allow_capture() && pos.capture(m))))
+              || (drop && pos.inspire_max_distance() > 0 && is_ok(pos.leader_square())
+                  && distance(to_sq(m), pos.leader_square()) > pos.inspire_max_distance());
+            if (reject)
                 *cur = (--moveList)->move;
             else
                 ++cur;

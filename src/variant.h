@@ -123,6 +123,13 @@ struct Variant {
     bool          inspireAllowCapture          = true;
     bool          inspireAllowSamePiece        = true;
     bool          leaderCheckEndsTurn          = true;
+    bool          inspireOnCapture             = false;
+    bool          inspireOnlySamePiece         = false;
+    int           inspireMaxDistance           = 0;
+    Bitboard      inspireRegion[COLOR_NB]      = {0, 0};
+    bool          inspireAllowDrop             = false;
+    bool          inspireAfterCaptureTaken     = false;
+    int           inspireCooldown              = 0;
     bool          makpongRule                  = false;
     bool          flyingGeneral                = false;
     Rank          soldierPromotionRank         = RANK_1;
